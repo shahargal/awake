@@ -108,6 +108,9 @@ struct PanelView: View {
             row("display", "Allow display sleep", "The screen may turn off.",
                 isOn: model.allowDisplaySleep, set: actions.setAllowDisplaySleep)
             divider
+            row("sparkles", "Keep awake while agents work", "Asked for by Herdr, 5 minutes at a time.",
+                isOn: model.agents, set: actions.setAgents)
+            divider
             row("power", "Start at login",
                 model.login == .requiresApproval ? "Waiting for your approval in Login Items."
                     : "Ready after you log in.",

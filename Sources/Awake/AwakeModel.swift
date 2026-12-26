@@ -6,8 +6,11 @@ import ServiceManagement
 @MainActor
 final class AwakeModel: ObservableObject {
     @Published var isActive = false
-    /// End of the running activation, nil if it is indefinite or there is none.
+    /// End of the running activation, nil if there is none.
     @Published var endDate: Date?
+    /// Renewals are allowed: keep awake while agents work.
+    @Published var agents = false
+    @Published var onlyAgents = false
     /// The clock of the countdown, ticking while the panel is open.
     @Published var now = Date()
     @Published var defaultDuration = 0
@@ -22,7 +25,8 @@ final class AwakeModel: ObservableObject {
     @Published var menuBarAutoHides = false
 
     var statusText: String {
-        statusLine(active: isActive, secondsLeft: endDate.map { $0.timeIntervalSince(now) })
+        statusLine(active: isActive, secondsLeft: endDate.map { $0.timeIntervalSince(now) },
+                   agents: agents, onlyAgents: onlyAgents)
     }
 
     /// Publishes only real changes, so that a periodic refresh does not redraw anything.
@@ -30,9 +34,11 @@ final class AwakeModel: ObservableObject {
         if self[keyPath: keyPath] != value { self[keyPath: keyPath] = value }
     }
 
-    func setActivation(_ active: Bool, end: Date?) {
+    func setActivation(_ active: Bool, end: Date?, agents: Bool, onlyAgents: Bool) {
         set(\.now, Date())
         set(\.endDate, end)
+        set(\.agents, agents)
+        set(\.onlyAgents, onlyAgents)
         set(\.isActive, active)
     }
 
@@ -49,6 +55,7 @@ protocol AwakeActions: AnyObject {
     func toggleActivation()
     func setDefaultDuration(_ seconds: Int)
     func setAllowDisplaySleep(_ allowed: Bool)
+    func setAgents(_ allowed: Bool)
     func setLidClosed(_ enabled: Bool)
     func setBatteryThreshold(_ percent: Int)
     func toggleStartAtLogin()

@@ -67,7 +67,34 @@ corner of the screen.
 | Allow display sleep | The display may sleep, the system does not. |
 | Keep awake with lid closed | See below. |
 | Battery threshold | On battery at or below this charge, Awake stops and refuses to start. |
+| Keep awake while agents work | Another program may renew. See "Command line". |
 | Start at login | Registers Awake as a login item. |
+
+Nothing lasts longer than 12 hours, and the battery threshold is 20% unless you change it.
+
+## Command line
+
+The app's own binary controls the running app, and opens it if needed:
+
+```sh
+awake=/Applications/Awake.app/Contents/MacOS/Awake
+$awake on --for 4h     # or 90s, 30m; without --for: the default duration
+$awake off             # also turns "agents" off
+$awake toggle
+$awake agents          # allow renewals
+$awake renew           # keep awake 5 minutes more; never shortens an activation started by hand
+$awake status --json
+```
+
+A refused command prints why and exits with 1. `renew` works only while "agents" is on and does not open Awake. The
+renewing program runs it about once a minute while there is work: when the work ends or the program dies, the Mac may
+sleep again within 5 minutes. After 12 hours of renewals without a pause, Awake refuses more until there is one.
+
+Commands reach the app as a distributed notification, so programs of the same user can send them, web pages cannot.
+The app writes its state to `~/Library/Application Support/Awake/state.json` for others to read. The file can outlive
+a crash, so check that its `pid` runs.
+
+To test the battery threshold: `open -a Awake --args --fake-battery 15`.
 
 ## Lid-closed mode
 

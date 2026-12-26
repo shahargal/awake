@@ -2,21 +2,19 @@ import CoreGraphics
 
 // Pure decisions, kept free of AppKit and system calls so they can be unit-tested.
 
-/// Duration presets of the menu, in seconds. 0 means indefinitely.
-let durationPresets = [5 * 60, 15 * 60, 30 * 60, 3600, 2 * 3600, 5 * 3600, 0]
+/// Duration presets of the menu, in seconds. The last is the longest there is.
+let durationPresets = [5 * 60, 15 * 60, 30 * 60, 3600, 2 * 3600, 5 * 3600, maxDuration]
 
 /// Battery threshold choices in percent. 0 means off.
 let batteryThresholds = [0, 10, 20, 30, 50]
 
 func durationTitle(_ seconds: Int) -> String {
-    if seconds == 0 { return "Indefinitely" }
     if seconds % 3600 == 0 { return "\(seconds / 3600) h" }
     return "\(seconds / 60) min"
 }
 
 /// Short label of a duration preset, for the panel's pills.
 func durationPill(_ seconds: Int) -> String {
-    if seconds == 0 { return "∞" }
     if seconds % 3600 == 0 { return "\(seconds / 3600)h" }
     return "\(seconds / 60)m"
 }
@@ -25,10 +23,11 @@ func thresholdPill(_ percent: Int) -> String {
     percent == 0 ? "Off" : "\(percent)%"
 }
 
-/// The panel's status line. `secondsLeft` is nil for an indefinite activation.
-func statusLine(active: Bool, secondsLeft: Double?) -> String {
-    guard active else { return "Off" }
-    guard let secondsLeft else { return "Awake · indefinitely" }
+/// The panel's status line. `agents`: renewals are allowed; `onlyAgents`: they alone keep the Mac awake, and their
+/// time left says nothing, as they go on.
+func statusLine(active: Bool, secondsLeft: Double?, agents: Bool = false, onlyAgents: Bool = false) -> String {
+    guard active, let secondsLeft else { return agents ? "On while agents work" : "Off" }
+    if onlyAgents { return "Awake · agents working" }
     let seconds = max(1, Int(secondsLeft.rounded(.up)))
     if seconds < 60 { return "Awake · \(seconds)s left" }
     let minutes = (seconds + 59) / 60

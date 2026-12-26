@@ -6,22 +6,24 @@ import CoreGraphics
 func caffeinate(seconds: Int, allowDisplaySleep: Bool) {
     let arguments = caffeinateArguments(seconds: seconds, allowDisplaySleep: allowDisplaySleep, pid: 42)
     let flags = [allowDisplaySleep ? "-i" : "-di", "-w", "42"]
-    #expect(arguments == (seconds == 0 ? flags : flags + ["-t", "\(seconds)"]))
+    #expect(arguments == flags + ["-t", "\(seconds)"])
 }
 
 @Test func presets() {
-    #expect(durationPresets.map(durationTitle) == ["5 min", "15 min", "30 min", "1 h", "2 h", "5 h", "Indefinitely"])
+    #expect(durationPresets.map(durationTitle) == ["5 min", "15 min", "30 min", "1 h", "2 h", "5 h", "12 h"])
 }
 
 @Test func pills() {
-    #expect(durationPresets.map(durationPill) == ["5m", "15m", "30m", "1h", "2h", "5h", "∞"])
+    #expect(durationPresets.map(durationPill) == ["5m", "15m", "30m", "1h", "2h", "5h", "12h"])
     #expect(batteryThresholds.map(thresholdPill) == ["Off", "10%", "20%", "30%", "50%"])
 }
 
 @Test func status() {
     #expect(statusLine(active: false, secondsLeft: nil) == "Off")
     #expect(statusLine(active: false, secondsLeft: 100) == "Off")
-    #expect(statusLine(active: true, secondsLeft: nil) == "Awake · indefinitely")
+    #expect(statusLine(active: false, secondsLeft: nil, agents: true) == "On while agents work")
+    #expect(statusLine(active: true, secondsLeft: 200, agents: true, onlyAgents: true) == "Awake · agents working")
+    #expect(statusLine(active: true, secondsLeft: 60, agents: true) == "Awake · 1m left")
     #expect(statusLine(active: true, secondsLeft: -1) == "Awake · 1s left")
     #expect(statusLine(active: true, secondsLeft: 59) == "Awake · 59s left")
     #expect(statusLine(active: true, secondsLeft: 60) == "Awake · 1m left")

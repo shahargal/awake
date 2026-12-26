@@ -12,6 +12,7 @@ private enum Key {
     static let allowDisplaySleep = "allowDisplaySleep"
     static let lidClosed = "lidClosed"
     static let batteryThreshold = "batteryThreshold"
+    static let agents = "keepAwakeWhileAgentsWork"
     static let welcomeShown = "welcomeShown"
 }
 
@@ -23,8 +24,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sleepSwitch = SleepSwitch()
     private let model = AwakeModel()
     private var statusItem: NSStatusItem!
-    /// End of the running activation, nil if it is indefinite or there is none.
+    private var activation = Activation()
+    /// End of the running activation, nil if there is none.
     private var endDate: Date?
+    /// Why the last command was refused, or why we stopped by ourselves.
+    private var reason: String?
+    private var lastRequest: String?
+    private var agentsAllowed: Bool {
+        get { defaults.bool(forKey: Key.agents) }
+        set { defaults.set(newValue, forKey: Key.agents) }
+    }
     private var endTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
     private lazy var welcome = WelcomeWindow(model: model, actions: self)
@@ -42,7 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isActive: Bool { caffeinate.isRunning }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        defaults.register(defaults: [Key.defaultDuration: 0])
+        defaults.register(defaults: [Key.defaultDuration: maxDuration, Key.batteryThreshold: 20])
         handleSignals()
 
         // Before anything else: a crash may have left system sleep disabled.
@@ -53,9 +62,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         makeStatusItem()
         refreshState()
 
-        caffeinate.onExit = { [weak self] in self?.deactivate() }
+        caffeinate.onExit = { [weak self] in self?.caffeinateEnded() }
         battery.onChange = { [weak self] in self?.checkBattery() }
         battery.startMonitoring()
+        DistributedNotificationCenter.default().addObserver(
+            forName: Remote.notification, object: nil, queue: .main
+        ) { [weak self] notification in
+            guard let message = notification.object as? String else { return }
+            MainActor.assumeIsolated { self?.commandReceived(message) }
+        }
+        activationChanged()
 
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
@@ -87,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         caffeinate.stop()
+        Remote.clear()
         if let error = sleepSwitch.restore() {
             // The run loop is about to end, so this alert cannot be deferred.
             runAlert("System sleep is still disabled", "Awake could not restore it.\n\n\(error)")
@@ -102,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             source.setEventHandler { [weak self] in
                 MainActor.assumeIsolated {
                     self?.caffeinate.stop()
+                    Remote.clear()
                     _ = self?.sleepSwitch.restore()
                     exit(0)
                 }
@@ -113,34 +131,99 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Activation
 
-    private func activate(seconds: Int) {
-        let threshold = defaults.integer(forKey: Key.batteryThreshold)
-        if battery.blocks(threshold: threshold) {
-            showAlert("Awake did not activate",
-                      "The Mac is on battery, at or below the \(threshold)% threshold.")
-            return
-        }
-        guard startCaffeinate(seconds: seconds) else { return }
-        schedule(end: seconds > 0 ? Date(timeIntervalSinceNow: TimeInterval(seconds)) : nil)
-        activationChanged()
-        if defaults.bool(forKey: Key.lidClosed) {
-            disableSystemSleep()
-        }
+    /// Starts an activation by hand. Returns why it did not.
+    private func start(seconds: Int) -> String? {
+        if let refusal = batteryRefusal() { return refusal }
+        activation.start(seconds: seconds, at: Date())
+        return applyActivation()
     }
 
-    private func deactivate() {
+    /// As `start`, for the menu bar, which has no other place for the error.
+    private func activate(seconds: Int) {
+        reason = start(seconds: seconds)
+        shareState()
+        if let reason { showAlert("Awake did not activate", reason) }
+    }
+
+    /// Keeps awake a little longer for another app. Returns why it did not.
+    private func renew() -> String? {
+        guard agentsAllowed else { return "\"While agents work\" is off." }
+        if let refusal = batteryRefusal() { return refusal }
+        guard activation.renew(at: Date()) else { return "Agents have kept the Mac awake for 12 hours without a pause." }
+        return applyActivation()
+    }
+
+    private func batteryRefusal() -> String? {
+        let threshold = defaults.integer(forKey: Key.batteryThreshold)
+        return battery.blocks(threshold: threshold) ? "The Mac is on battery, at or below the \(threshold)% limit." : nil
+    }
+
+    /// Runs `caffeinate` until the end of `activation`. Returns why it could not.
+    private func applyActivation() -> String? {
+        let now = Date()
+        guard let end = activation.end(at: now) else {
+            deactivate()
+            return nil
+        }
+        if let error = startCaffeinate(seconds: max(1, Int(end.timeIntervalSince(now).rounded(.up)))) {
+            deactivate()
+            return error
+        }
+        schedule(end: end)
+        activationChanged()
+        if defaults.bool(forKey: Key.lidClosed), !sleepSwitch.holdsSleep {
+            disableSystemSleep()
+        }
+        return nil
+    }
+
+    /// Ends the activation, for `reason` if it was not asked for. Renewals can start a new one.
+    private func deactivate(reason: String? = nil) {
+        activation.stop()
         caffeinate.stop()
         schedule(end: nil)
+        if let reason { self.reason = reason }
         activationChanged()
         restoreSystemSleep()
     }
 
-    private func activationChanged() {
-        model.setActivation(isActive, end: endDate)
-        updateIcon()
+    /// Off by hand: renewals stop too, or they would turn it on again.
+    private func turnOff() {
+        agentsAllowed = false
+        reason = nil
+        deactivate()
     }
 
-    /// We end a timed activation ourselves: `caffeinate -t` drops its assertion on time, but its process can exit
+    private func activationChanged() {
+        model.setActivation(isActive, end: endDate, agents: agentsAllowed, onlyAgents: activation.onlyRenewed(at: Date()))
+        updateIcon()
+        shareState()
+    }
+
+    /// Tells other programs. See `SharedState`.
+    private func shareState() {
+        Remote.write(SharedState(
+            pid: ProcessInfo.processInfo.processIdentifier, active: isActive, until: endDate?.timeIntervalSince1970,
+            onlyAgents: activation.onlyRenewed(at: Date()), agents: agentsAllowed, reason: reason, request: lastRequest))
+    }
+
+    private func commandReceived(_ message: String) {
+        guard let (request, command) = Remote.parse(message) else { return }
+        lastRequest = request
+        reason = nil
+        switch command {
+        case .on(let seconds): reason = start(seconds: seconds ?? defaults.integer(forKey: Key.defaultDuration))
+        case .off: turnOff()
+        case .toggle:
+            if isActive { turnOff() } else { reason = start(seconds: defaults.integer(forKey: Key.defaultDuration)) }
+        case .agents: agentsAllowed = true
+        case .renew: reason = renew()
+        case .status: break
+        }
+        activationChanged()
+    }
+
+    /// We end an activation ourselves: `caffeinate -t` drops its assertion on time, but its process can exit
     /// several seconds late.
     private func schedule(end: Date?) {
         endTimer?.invalidate()
@@ -154,13 +237,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         endTimer = timer
     }
 
-    private func startCaffeinate(seconds: Int) -> Bool {
+    /// Returns the error message on failure.
+    private func startCaffeinate(seconds: Int) -> String? {
         do {
             try caffeinate.start(seconds: seconds, allowDisplaySleep: defaults.bool(forKey: Key.allowDisplaySleep))
-            return true
+            return nil
         } catch {
-            showAlert("Awake could not start caffeinate", error.localizedDescription)
-            return false
+            return "Awake could not start caffeinate: \(error.localizedDescription)"
         }
     }
 
@@ -177,9 +260,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Its time ran out a moment before our timer, or something killed it.
+    private func caffeinateEnded() {
+        let early = endDate.map { $0.timeIntervalSinceNow > 5 } ?? false
+        deactivate(reason: early ? "caffeinate was stopped." : nil)
+    }
+
     private func checkBattery() {
-        if isActive && battery.blocks(threshold: defaults.integer(forKey: Key.batteryThreshold)) {
-            deactivate()
+        if isActive, let refusal = batteryRefusal() {
+            deactivate(reason: refusal)
         }
     }
 
@@ -319,7 +408,7 @@ extension AppDelegate: AwakeActions {
 
     func toggleActivation() {
         if isActive {
-            deactivate()
+            turnOff()
         } else {
             activate(seconds: defaults.integer(forKey: Key.defaultDuration))
         }
@@ -329,17 +418,23 @@ extension AppDelegate: AwakeActions {
         defaults.set(seconds, forKey: Key.defaultDuration)
         model.set(\.defaultDuration, seconds)
         // A running activation restarts with the new duration.
-        if isActive { activate(seconds: seconds) }
+        if isActive && !activation.onlyRenewed(at: Date()) { activate(seconds: seconds) }
+    }
+
+    func setAgents(_ allowed: Bool) {
+        agentsAllowed = allowed
+        if !allowed {
+            activation.stopRenewals()
+            if isActive { reason = applyActivation() }
+        }
+        activationChanged()
     }
 
     func setAllowDisplaySleep(_ allowed: Bool) {
         defaults.set(allowed, forKey: Key.allowDisplaySleep)
         model.set(\.allowDisplaySleep, allowed)
         // Restart with the time that is left, so the change applies to the running activation.
-        if isActive {
-            let left = endDate.map { max(1, Int($0.timeIntervalSinceNow.rounded(.up))) } ?? 0
-            if !startCaffeinate(seconds: left) { deactivate() }
-        }
+        if isActive, let error = applyActivation() { showAlert("Awake stopped", error) }
     }
 
     func showWelcome() {

@@ -7,6 +7,10 @@ final class Battery {
     var onChange: () -> Void = {}
     private var source: CFRunLoopSource?
 
+    /// For testing: `open -a Awake --args --fake-battery 15` acts as on battery with that charge.
+    private let fakeCharge: Int? = CommandLine.arguments.firstIndex(of: "--fake-battery")
+        .flatMap { CommandLine.arguments.dropFirst($0 + 1).first }.flatMap(Int.init)
+
     func startMonitoring() {
         let context = Unmanaged.passUnretained(self).toOpaque()
         source = IOPSNotificationCreateRunLoopSource({ context in
@@ -20,6 +24,7 @@ final class Battery {
     }
 
     func blocks(threshold: Int) -> Bool {
+        if let fakeCharge { return batteryBlocks(onBattery: true, charge: fakeCharge, threshold: threshold) }
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef]
         else { return false }
